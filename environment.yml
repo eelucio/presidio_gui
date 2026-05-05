@@ -1,0 +1,10 @@
+name: presidio_gui
+channels:
+  - defaults
+dependencies:
+  - python=3.10
+  - spacy
+  - pip:
+    - presidio-analyzer
+    - presidio-anonymizer
+    - streamlit
