@@ -40,6 +40,63 @@ Presidio works in English out of the box. Multi-language detection is possible, 
 
 The app reads the languages available from the current `AnalyzerEngine` configuration and only shows selectable languages that are actually configured in your environment.
 
+### Resources and related tools
+
+Core libraries used in this app:
+
+*   **Microsoft Presidio docs**: https://microsoft.github.io/presidio/
+*   **Microsoft Presidio GitHub**: https://github.com/microsoft/presidio
+*   **spaCy English models**: https://spacy.io/models/en
+*   **PyMuPDF docs**: https://pymupdf.readthedocs.io/en/latest/
+
+Other known libraries and projects in a similar space:
+
+*   **scrubadub**: A Python library focused on scrubbing PII from text. Docs: https://scrubadub.readthedocs.io/en/stable/ GitHub: https://github.com/LeapBeyond/scrubadub
+*   **GLiNER**: A flexible NER framework that can also be used for PII detection and multilingual entity extraction. GitHub: https://github.com/urchade/GLiNER
+
+### Roadmap ideas
+
+Possible future directions for this app:
+
+*   **Reversible pseudonymization for LLM workflows**: Replace detected PII with stable placeholders or tokens before sending text to a chatbot, then restore the original values locally after the response returns.
+*   **Broader document support**: Add formats such as DOCX, CSV, and OCR-backed image or scanned PDF processing.
+*   **Better multilingual setup**: Provide guided configuration for additional Presidio language models and recognizers.
+*   **Custom detection pools and recognizers**: Load file-based pools of names, organizations, or internal identifiers and register them as custom Presidio recognizers to improve detection in domain-specific text.
+*   **Entity-specific replacement packs**: Expand synthetic replacements with configurable domains such as healthcare, finance, or support conversations.
+*   **Audit and export improvements**: Save detection reports, structured JSON output, and side-by-side redaction summaries.
+
+### Detection caveat and a practical way to improve it
+
+If detection quality is weak, there are two very different kinds of "pools" to think about:
+
+*   **Replacement pool**: Used after detection. Example: when `PERSON` is found, replace it with a random name from a list. This improves synthetic output quality, but it does **not** improve detection.
+*   **Detection pool**: Used before anonymization. Example: a list of company names, doctor names, internal product names, client names, cities, or account prefixes. This is what helps when the app "fails a lot" by missing entities.
+
+If the main problem is missed detections, the better fix is usually custom Presidio recognizers, especially:
+
+*   **Deny-list recognizers** for known names or terms
+*   **Regex recognizers** for structured IDs and codes
+*   **Context enhancement** for domain-specific surrounding words
+*   **Allow-lists** to reduce false positives
+
+Presidio documentation for this area:
+
+*   **Docs home**: https://microsoft.github.io/presidio/
+*   **Multi-language and custom recognizer guidance**: https://microsoft.github.io/presidio/analyzer/languages/
+
+A practical design for this repo would be:
+
+*   **Replacement pools** in files such as:
+    *   `config/replacements/person.txt`
+    *   `config/replacements/location.txt`
+    *   `config/replacements/money.txt`
+*   **Detection pools** in files such as:
+    *   `config/recognizers/client_names.txt`
+    *   `config/recognizers/internal_projects.txt`
+    *   `config/recognizers/hospitals.txt`
+
+In other words: bigger replacement lists make fake data look better, but custom recognizer pools are the part that actually improves what gets detected.
+
 ---
 
 ## 🚀 Quick Launch
