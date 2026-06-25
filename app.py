@@ -1,33 +1,43 @@
+import random
+from pathlib import Path
+
 import streamlit as st
 from presidio_analyzer import AnalyzerEngine
 from presidio_anonymizer import AnonymizerEngine
 from presidio_anonymizer.entities import OperatorConfig
 from file_processing import FileProcessor
+from ui_config import (
+    COLOR_MAP,
+    DEFAULT_ENTITY_SELECTION,
+    LANGUAGE_LABELS,
+    OPERATOR_LABELS,
+    SYNTHETIC_REPLACEMENTS,
+)
 
 # Page setup
 st.set_page_config(page_title="PII Anonymizer", layout="wide")
-st.title("PII Anonymizer")
+st.markdown(
+    '<h1><abbr title="Personal Identifiable Information">PII</abbr> Anonymizer</h1>',
+    unsafe_allow_html=True,
+)
 
 # --- SIDEBAR CONFIGURATION ---
 st.sidebar.header("Settings")
 layout_mode = st.sidebar.radio("Layout Style", ["Two Columns", "One After the Other"])
-op_type = st.sidebar.selectbox("De-identification Method", ["replace", "redact", "mask"])
-threshold = st.sidebar.slider("Sensitivity Threshold", 0.0, 1.0, 0.30)
-SUPPORTED_ENTITIES = [
-    "PERSON",
-    "EMAIL_ADDRESS",
-    "PHONE_NUMBER",
-    "LOCATION",
-    "CREDIT_CARD",
-    "DATE_TIME",
-    "IBAN_CODE",
-    "IP_ADDRESS",
-    "NRP",
-]
-selected_entities = st.sidebar.multiselect(
-    "Entity Types",
-    SUPPORTED_ENTITIES,
-    default=["PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER", "LOCATION"],
+op_type = st.sidebar.selectbox(
+    "De-identification Method",
+    ["replace", "redact", "mask", "synthetic"],
+    format_func=lambda mode: OPERATOR_LABELS[mode],
+)
+threshold = st.sidebar.slider(
+    "Sensitivity Threshold",
+    0.0,
+    1.0,
+    0.30,
+    help=(
+        "Lower values catch more possible PII but may create more false positives. "
+        "Higher values are stricter and only keep detections the model is more confident about."
+    ),
 )
 
 from_end = st.sidebar.checkbox("Mask from end", value=True) if op_type == "mask" else True
@@ -38,14 +48,29 @@ def load_engines():
     return AnalyzerEngine(), AnonymizerEngine()
 
 analyzer, anonymizer = load_engines()
-
-# Color Mapping for Visuals
-COLOR_MAP = {
-    "PERSON": "#85C1E9", "EMAIL_ADDRESS": "#82E0AA",
-    "PHONE_NUMBER": "#F9E79F", "LOCATION": "#F5B7B1", "DEFAULT": "#D5DBDB"
-}
-
+supported_languages = list(getattr(analyzer, "supported_languages", ["en"]))
+selected_language = st.sidebar.selectbox(
+    "Language",
+    supported_languages,
+    index=supported_languages.index("en") if "en" in supported_languages else 0,
+    format_func=lambda code: LANGUAGE_LABELS.get(code, code),
+    help=(
+        "English is the default. Additional languages appear here only if the current "
+        "Presidio analyzer is configured with matching NLP models and recognizers."
+    ),
+)
+supported_entities = sorted(analyzer.get_supported_entities(language=selected_language))
+default_entities = [
+    entity for entity in DEFAULT_ENTITY_SELECTION
+    if entity in supported_entities
+]
+selected_entities = st.sidebar.multiselect(
+    "Entity Types",
+    supported_entities,
+    default=default_entities or supported_entities,
+)
 TEXT_SAMPLE = "My name is John Doe, my e-mail is john@doe.com and my phone number is 212-555-0199"
+README_PATH = Path(__file__).with_name("README.md")
 
 def get_visual_style(entity_type, op_mode):
     color = COLOR_MAP.get(entity_type, COLOR_MAP["DEFAULT"])
@@ -53,16 +78,55 @@ def get_visual_style(entity_type, op_mode):
 
     if op_mode == "replace":
         return f'<span style="background-color:{color}; {base_style}">&lt;{entity_type}&gt;</span>'
-    elif op_mode == "redact":
+    if op_mode == "synthetic":
+        replacement_text = get_replacement_text(entity_type)
+        return f'<span style="background-color:{color}; {base_style}">{replacement_text}</span>'
+    if op_mode == "redact":
         return f'<span style="background-color:black; color:black; {base_style}">&nbsp;REDACTED&nbsp;</span>'
-    else: # mask
-        return f'<span style="background-color:#eee; border:1px dashed #999; {base_style}">*******</span>'
+    return f'<span style="background-color:#eee; border:1px dashed #999; {base_style}">*******</span>'
+
+
+def get_replacement_text(entity_type):
+    options = SYNTHETIC_REPLACEMENTS.get(entity_type, SYNTHETIC_REPLACEMENTS["DEFAULT"])
+    return random.choice(options)
+
+
+def build_synthetic_outputs(text, results):
+    visual_parts = []
+    raw_parts = []
+    cursor = 0
+
+    for result in sorted(results, key=lambda item: item.start):
+        if result.start < cursor:
+            continue
+
+        visual_parts.append(text[cursor:result.start])
+        raw_parts.append(text[cursor:result.start])
+
+        replacement_text = get_replacement_text(result.entity_type)
+        visual_parts.append(
+            f'<span style="background-color:{COLOR_MAP.get(result.entity_type, COLOR_MAP["DEFAULT"])}; '
+            "padding:0px 4px; border-radius:3px; font-weight:bold; color:black; font-size:inherit;"
+            f'">{replacement_text}</span>'
+        )
+        raw_parts.append(replacement_text)
+        cursor = result.end
+
+    visual_parts.append(text[cursor:])
+    raw_parts.append(text[cursor:])
+    return "".join(visual_parts), "".join(raw_parts)
+
+
+def load_readme_text():
+    if not README_PATH.exists():
+        return "README.md not found."
+    return README_PATH.read_text(encoding="utf-8")
 
 
 def analyze_text(text, entities=None):
     return analyzer.analyze(
         text=text,
-        language="en",
+        language=selected_language,
         score_threshold=threshold,
         entities=entities or None,
     )
@@ -87,6 +151,11 @@ def build_raw_operators():
 
 def anonymize_text(text, entities=None):
     results = analyze_text(text, entities=entities)
+
+    if op_type == "synthetic":
+        visual_output, raw_output = build_synthetic_outputs(text, results)
+        return results, visual_output, raw_output
+
     vis_ops = {
         ent: OperatorConfig("replace", {"new_value": get_visual_style(ent, op_type)})
         for ent in set(result.entity_type for result in results)
@@ -103,10 +172,11 @@ def anonymize_text(text, entities=None):
 file_processor = FileProcessor(
     analyze_text_fn=analyze_text,
     anonymize_text_fn=anonymize_text,
+    replacement_text_fn=get_replacement_text,
 )
 
 
-text_tab, file_tab = st.tabs(["Text Input", "File Upload"])
+text_tab, file_tab, help_tab = st.tabs(["Text Input", "File Upload", "README"])
 
 with text_tab:
     results = []
@@ -172,16 +242,16 @@ with file_tab:
             original_text = file_processor.decode_text_bytes(file_bytes)
             st.text_area("Original File Content", original_text, height=200, disabled=True)
 
-            if st.button("Process File", key="process_text_file"):
+            if st.button("Redact File", key="process_text_file"):
                 file_results, _, file_output = file_processor.process_text_bytes(
                     file_bytes,
                     entities=selected_entities,
                 )
                 st.code(file_output, language="text")
                 st.download_button(
-                    "Download Processed File",
+                    "Download Redacted File",
                     data=file_output.encode("utf-8"),
-                    file_name=f"processed_{uploaded_file.name}",
+                    file_name=f"redacted_{uploaded_file.name}",
                     mime="text/plain",
                 )
                 with st.expander("Detection Meta-data"):
@@ -191,14 +261,22 @@ with file_tab:
             st.info("PDF processing uses coordinate-based redaction overlays and returns a new redacted PDF.")
 
             if st.button("Redact PDF", key="process_pdf_file"):
-                redacted_pdf = file_processor.redact_pdf(file_bytes, entities=selected_entities)
+                redacted_pdf = file_processor.process_pdf_bytes(
+                    file_bytes,
+                    mode=op_type,
+                    entities=selected_entities,
+                )
                 st.download_button(
                     "Download Redacted PDF",
                     data=redacted_pdf,
                     file_name=f"redacted_{uploaded_file.name}",
                     mime="application/pdf",
                 )
-                st.success("PDF redaction complete.")
+                st.success("PDF processing complete.")
 
         else:
             st.warning("Unsupported file type.")
+
+with help_tab:
+    st.subheader("Project README")
+    st.markdown(load_readme_text())
