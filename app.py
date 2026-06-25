@@ -2,6 +2,7 @@ import streamlit as st
 from presidio_analyzer import AnalyzerEngine
 from presidio_anonymizer import AnonymizerEngine
 from presidio_anonymizer.entities import OperatorConfig
+from file_processing import FileProcessor
 
 # Page setup
 st.set_page_config(page_title="PII Anonymizer", layout="wide")
@@ -12,6 +13,22 @@ st.sidebar.header("Settings")
 layout_mode = st.sidebar.radio("Layout Style", ["Two Columns", "One After the Other"])
 op_type = st.sidebar.selectbox("De-identification Method", ["replace", "redact", "mask"])
 threshold = st.sidebar.slider("Sensitivity Threshold", 0.0, 1.0, 0.30)
+SUPPORTED_ENTITIES = [
+    "PERSON",
+    "EMAIL_ADDRESS",
+    "PHONE_NUMBER",
+    "LOCATION",
+    "CREDIT_CARD",
+    "DATE_TIME",
+    "IBAN_CODE",
+    "IP_ADDRESS",
+    "NRP",
+]
+selected_entities = st.sidebar.multiselect(
+    "Entity Types",
+    SUPPORTED_ENTITIES,
+    default=["PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER", "LOCATION"],
+)
 
 from_end = st.sidebar.checkbox("Mask from end", value=True) if op_type == "mask" else True
 
@@ -41,90 +58,147 @@ def get_visual_style(entity_type, op_mode):
     else: # mask
         return f'<span style="background-color:#eee; border:1px dashed #999; {base_style}">*******</span>'
 
-# --- THE 1 INPUT / 1 OUTPUT LOGIC ---
-if layout_mode == "Two Columns":
-    col1, col2 = st.columns(2)
-    with col1:
-        st.subheader("Original (Input)")
-        user_input = st.text_area("in", TEXT_SAMPLE, height=400, label_visibility="collapsed")
-    with col2:
-        st.subheader("De-identified (Output)")
 
-        results = analyzer.analyze(text=user_input, language='en', score_threshold=threshold)
+def analyze_text(text, entities=None):
+    return analyzer.analyze(
+        text=text,
+        language="en",
+        score_threshold=threshold,
+        entities=entities or None,
+    )
 
-        vis_ops = {
-            ent: OperatorConfig("replace", {"new_value": get_visual_style(ent, op_type)})
-            for ent in set(r.entity_type for r in results)
-        }
 
-        if op_type == "replace":
-            raw_ops = None
-        elif op_type == "mask":
-            raw_ops = {
-                "DEFAULT": OperatorConfig(
-                    "mask",
-                    {
-                        "masking_char": "*",
-                        "chars_to_mask": 12,
-                        "from_end": from_end
-                    }
-                )
-            }
-        else:  # redact
-            raw_ops = {"DEFAULT": OperatorConfig("redact", {})}
-
-        vis_res = anonymizer.anonymize(text=user_input, analyzer_results=results, operators=vis_ops)
-        raw_res = anonymizer.anonymize(text=user_input, analyzer_results=results, operators=raw_ops)
-
-        out_tab1, out_tab2 = st.tabs(["✨ Visual Preview", "📋 Raw Text (Copy)"])
-        with out_tab1:
-            st.markdown(
-                f'<div style="border:1px solid #ccc; padding:15px; border-radius:5px; background-color:white; min-height:335px; color:black; line-height:1.6;">{vis_res.text}</div>',
-                unsafe_allow_html=True
-            )
-        with out_tab2:
-            st.code(raw_res.text, language="text")
-
-else:
-    st.subheader("Original (Input)")
-    user_input = st.text_area("in", TEXT_SAMPLE, height=200, label_visibility="collapsed")
-
-    st.subheader("De-identified (Output)")
-    results = analyzer.analyze(text=user_input, language='en', score_threshold=threshold)
-
-    vis_ops = {
-        ent: OperatorConfig("replace", {"new_value": get_visual_style(ent, op_type)})
-        for ent in set(r.entity_type for r in results)
-    }
-
+def build_raw_operators():
     if op_type == "replace":
-        raw_ops = None
-    elif op_type == "mask":
-        raw_ops = {
+        return None
+    if op_type == "mask":
+        return {
             "DEFAULT": OperatorConfig(
                 "mask",
                 {
                     "masking_char": "*",
                     "chars_to_mask": 12,
-                    "from_end": from_end
-                }
+                    "from_end": from_end,
+                },
             )
         }
+    return {"DEFAULT": OperatorConfig("redact", {})}
+
+
+def anonymize_text(text, entities=None):
+    results = analyze_text(text, entities=entities)
+    vis_ops = {
+        ent: OperatorConfig("replace", {"new_value": get_visual_style(ent, op_type)})
+        for ent in set(result.entity_type for result in results)
+    }
+    raw_res = anonymizer.anonymize(
+        text=text,
+        analyzer_results=results,
+        operators=build_raw_operators(),
+    )
+    vis_res = anonymizer.anonymize(text=text, analyzer_results=results, operators=vis_ops)
+    return results, vis_res.text, raw_res.text
+
+
+file_processor = FileProcessor(
+    analyze_text_fn=analyze_text,
+    anonymize_text_fn=anonymize_text,
+)
+
+
+text_tab, file_tab = st.tabs(["Text Input", "File Upload"])
+
+with text_tab:
+    results = []
+
+    if layout_mode == "Two Columns":
+        col1, col2 = st.columns(2)
+        with col1:
+            st.subheader("Original (Input)")
+            user_input = st.text_area("in", TEXT_SAMPLE, height=400, label_visibility="collapsed")
+        with col2:
+            st.subheader("De-identified (Output)")
+            results, visual_output, raw_output = anonymize_text(
+                user_input,
+                entities=selected_entities,
+            )
+
+            out_tab1, out_tab2 = st.tabs(["✨ Visual Preview", "📋 Raw Text (Copy)"])
+            with out_tab1:
+                st.markdown(
+                    f'<div style="border:1px solid #ccc; padding:15px; border-radius:5px; background-color:white; min-height:335px; color:black; line-height:1.6;">{visual_output}</div>',
+                    unsafe_allow_html=True,
+                )
+            with out_tab2:
+                st.code(raw_output, language="text")
     else:
-        raw_ops = {"DEFAULT": OperatorConfig("redact", {})}
+        st.subheader("Original (Input)")
+        user_input = st.text_area("in", TEXT_SAMPLE, height=200, label_visibility="collapsed")
 
-    vis_res = anonymizer.anonymize(text=user_input, analyzer_results=results, operators=vis_ops)
-    raw_res = anonymizer.anonymize(text=user_input, analyzer_results=results, operators=raw_ops)
-
-    out_tab1, out_tab2 = st.tabs(["✨ Visual Preview", "📋 Raw Text (Copy)"])
-    with out_tab1:
-        st.markdown(
-            f'<div style="border:1px solid #ccc; padding:15px; border-radius:5px; background-color:white; color:black; line-height:1.6;">{vis_res.text}</div>',
-            unsafe_allow_html=True
+        st.subheader("De-identified (Output)")
+        results, visual_output, raw_output = anonymize_text(
+            user_input,
+            entities=selected_entities,
         )
-    with out_tab2:
-        st.code(raw_res.text, language="text")
 
-# Hidden audit trail
-with st.expander("Detection Meta-data"):
-    st.write(results)
+        out_tab1, out_tab2 = st.tabs(["✨ Visual Preview", "📋 Raw Text (Copy)"])
+        with out_tab1:
+            st.markdown(
+                f'<div style="border:1px solid #ccc; padding:15px; border-radius:5px; background-color:white; color:black; line-height:1.6;">{visual_output}</div>',
+                unsafe_allow_html=True,
+            )
+        with out_tab2:
+            st.code(raw_output, language="text")
+
+    with st.expander("Detection Meta-data"):
+        st.write(results)
+
+with file_tab:
+    st.subheader("Upload a file")
+    uploaded_file = st.file_uploader(
+        "Supported types: txt, md, pdf",
+        type=["txt", "md", "pdf"],
+    )
+
+    st.caption(
+        "Text and Markdown files are anonymized as text. PDF files are redacted in-place to preserve the page layout."
+    )
+
+    if uploaded_file is not None:
+        file_type = file_processor.detect_file_type(uploaded_file.name)
+        file_bytes = uploaded_file.getvalue()
+
+        if file_type == "text":
+            original_text = file_processor.decode_text_bytes(file_bytes)
+            st.text_area("Original File Content", original_text, height=200, disabled=True)
+
+            if st.button("Process File", key="process_text_file"):
+                file_results, _, file_output = file_processor.process_text_bytes(
+                    file_bytes,
+                    entities=selected_entities,
+                )
+                st.code(file_output, language="text")
+                st.download_button(
+                    "Download Processed File",
+                    data=file_output.encode("utf-8"),
+                    file_name=f"processed_{uploaded_file.name}",
+                    mime="text/plain",
+                )
+                with st.expander("Detection Meta-data"):
+                    st.write(file_results)
+
+        elif file_type == "pdf":
+            st.info("PDF processing uses coordinate-based redaction overlays and returns a new redacted PDF.")
+
+            if st.button("Redact PDF", key="process_pdf_file"):
+                redacted_pdf = file_processor.redact_pdf(file_bytes, entities=selected_entities)
+                st.download_button(
+                    "Download Redacted PDF",
+                    data=redacted_pdf,
+                    file_name=f"redacted_{uploaded_file.name}",
+                    mime="application/pdf",
+                )
+                st.success("PDF redaction complete.")
+
+        else:
+            st.warning("Unsupported file type.")

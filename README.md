@@ -10,6 +10,9 @@ The **PII Anonymizer GUI** is a local web application designed to detect and pro
     *   **Replace**: Swaps sensitive data for entity labels (e.g., `John Doe` → `<PERSON>`).
     *   **Redact**: Completely blacks out or removes the text.
     *   **Mask**: Obscures characters using asterisks (e.g., `555-0123` → `*******`).
+*   **File Processing**:
+    *   **TXT / MD**: Upload plain text or Markdown files, de-identify them, and download the processed result.
+    *   **PDF**: Upload a PDF and generate a redacted PDF with the original page layout preserved.
 *   **Adaptive Layouts**: Users can toggle between a **Two-Column** view (side-by-side comparison) or a **One After the Other** vertical stack.
 *   **Visual Auditing**: A color-coded "Visual View" highlights different PII types (Names, Emails, Locations) with distinct background colors for quick human verification.
 *   **Copy-Ready Raw Output**: A secondary "Raw Text" tab provides the final result in a monospace, wrapped text format specifically optimized for easy highlighting and copying.
@@ -20,6 +23,7 @@ The **PII Anonymizer GUI** is a local web application designed to detect and pro
 ## ⚙️ Technical Foundation
 
 *   **Backend Engines**: Powered by the Microsoft Presidio Analyzer and Anonymizer.
+*   **PDF Engine**: Uses **PyMuPDF** to locate text on the page and apply permanent redaction annotations.
 *   **NLP Model**: Utilizes the high-accuracy `en_core_web_lg` (Large) spaCy model, which uses word vectors to identify entities based on context.
 *   **Infrastructure**: Managed via a Python 3.10 Conda environment for easy setup and reproducibility.
 *   **Audit Trail**: Includes an expandable section to view raw JSON meta-data, including detection scores and character offsets for every flagged entity.

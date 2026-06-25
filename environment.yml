@@ -5,6 +5,7 @@ dependencies:
   - python=3.10
   - spacy
   - pip:
+    - pymupdf
     - presidio-analyzer
     - presidio-anonymizer
     - streamlit
