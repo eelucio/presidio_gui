@@ -56,10 +56,36 @@ SPACY_MODEL_PRIORITY = {
     "md": 2,
     "sm": 1,
 }
+DEFAULT_LANGUAGE_FALLBACK = "en"
 
 
 def get_model_priority(model_name):
     return SPACY_MODEL_PRIORITY.get(model_name.rsplit("_", 1)[-1], 0)
+
+
+def get_distribution_version(distribution):
+    version = distribution.version or ""
+    version_parts = []
+
+    for part in re.findall(r"\d+|[a-z]+", version.lower()):
+        version_parts.append(int(part) if part.isdigit() else part)
+
+    return tuple(version_parts)
+
+
+def is_better_model_candidate(candidate, current):
+    if current is None:
+        return True
+
+    candidate_rank = (
+        get_model_priority(candidate["model_name"]),
+        candidate["version"],
+    )
+    current_rank = (
+        get_model_priority(current["model_name"]),
+        current["version"],
+    )
+    return candidate_rank > current_rank
 
 
 def get_installed_language_models():
@@ -74,17 +100,46 @@ def get_installed_language_models():
             continue
 
         language_code = match.group("lang_code")
-        current_model = best_model_by_language.get(language_code)
+        candidate_model = {
+            "lang_code": language_code,
+            "model_name": model_name,
+            "version": get_distribution_version(distribution),
+        }
 
-        if current_model is None or get_model_priority(model_name) > get_model_priority(
-            current_model["model_name"]
+        if is_better_model_candidate(
+            candidate_model,
+            best_model_by_language.get(language_code),
         ):
-            best_model_by_language[language_code] = {
-                "lang_code": language_code,
-                "model_name": model_name,
-            }
+            best_model_by_language[language_code] = candidate_model
 
-    return sorted(best_model_by_language.values(), key=lambda model: model["lang_code"])
+    return sorted(
+        (
+            {
+                "lang_code": model["lang_code"],
+                "model_name": model["model_name"],
+            }
+            for model in best_model_by_language.values()
+        ),
+        key=lambda model: model["lang_code"],
+    )
+
+
+def get_supported_languages(analyzer):
+    supported_languages = list(
+        getattr(analyzer, "supported_languages", [DEFAULT_LANGUAGE_FALLBACK])
+    )
+    return supported_languages or [DEFAULT_LANGUAGE_FALLBACK]
+
+
+def format_model_caption(installed_models):
+    if not installed_models:
+        return "Loaded spaCy models: Presidio default configuration"
+
+    model_labels = [
+        f"{LANGUAGE_LABELS.get(model['lang_code'], model['lang_code'])}: {model['model_name']}"
+        for model in installed_models
+    ]
+    return f"Loaded spaCy models: {', '.join(model_labels)}"
 
 
 @st.cache_resource
@@ -107,13 +162,10 @@ def load_engines():
     )
     return analyzer, AnonymizerEngine(), installed_models
 
+
 analyzer, anonymizer, installed_models = load_engines()
-supported_languages = list(getattr(analyzer, "supported_languages", ["en"]))
-if installed_models:
-    installed_model_names = ", ".join(model["model_name"] for model in installed_models)
-    st.sidebar.caption(f"Loaded spaCy models: {installed_model_names}")
-else:
-    st.sidebar.caption("Loaded spaCy models: Presidio default configuration")
+supported_languages = get_supported_languages(analyzer)
+st.sidebar.caption(format_model_caption(installed_models))
 selected_language = st.sidebar.selectbox(
     "Language",
     supported_languages,
