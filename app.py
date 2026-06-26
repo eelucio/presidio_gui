@@ -1,8 +1,12 @@
+import importlib.metadata
+import importlib.util
 import random
+import re
 from pathlib import Path
 
 import streamlit as st
 from presidio_analyzer import AnalyzerEngine
+from presidio_analyzer.nlp_engine import NlpEngineProvider
 from presidio_anonymizer import AnonymizerEngine
 from presidio_anonymizer.entities import OperatorConfig
 from file_processing import FileProcessor
@@ -43,12 +47,73 @@ threshold = st.sidebar.slider(
 from_end = st.sidebar.checkbox("Mask from end", value=True) if op_type == "mask" else True
 
 # --- ENGINES ---
+SPACY_MODEL_PATTERN = re.compile(
+    r"^(?P<lang_code>[a-z]{2}(?:_[a-z]{2})?)_core_[a-z]+_[a-z0-9]+$"
+)
+SPACY_MODEL_PRIORITY = {
+    "trf": 4,
+    "lg": 3,
+    "md": 2,
+    "sm": 1,
+}
+
+
+def get_model_priority(model_name):
+    return SPACY_MODEL_PRIORITY.get(model_name.rsplit("_", 1)[-1], 0)
+
+
+def get_installed_language_models():
+    best_model_by_language = {}
+
+    for distribution in importlib.metadata.distributions():
+        package_name = distribution.metadata.get("Name", "")
+        model_name = package_name.replace("-", "_").strip()
+        match = SPACY_MODEL_PATTERN.match(model_name)
+
+        if match is None or importlib.util.find_spec(model_name) is None:
+            continue
+
+        language_code = match.group("lang_code")
+        current_model = best_model_by_language.get(language_code)
+
+        if current_model is None or get_model_priority(model_name) > get_model_priority(
+            current_model["model_name"]
+        ):
+            best_model_by_language[language_code] = {
+                "lang_code": language_code,
+                "model_name": model_name,
+            }
+
+    return sorted(best_model_by_language.values(), key=lambda model: model["lang_code"])
+
+
 @st.cache_resource
 def load_engines():
-    return AnalyzerEngine(), AnonymizerEngine()
+    installed_models = get_installed_language_models()
 
-analyzer, anonymizer = load_engines()
+    if not installed_models:
+        return AnalyzerEngine(), AnonymizerEngine(), []
+
+    nlp_configuration = {
+        "nlp_engine_name": "spacy",
+        "models": installed_models,
+    }
+    nlp_engine = NlpEngineProvider(nlp_configuration=nlp_configuration).create_engine()
+    supported_languages = [model["lang_code"] for model in installed_models]
+
+    analyzer = AnalyzerEngine(
+        nlp_engine=nlp_engine,
+        supported_languages=supported_languages,
+    )
+    return analyzer, AnonymizerEngine(), installed_models
+
+analyzer, anonymizer, installed_models = load_engines()
 supported_languages = list(getattr(analyzer, "supported_languages", ["en"]))
+if installed_models:
+    installed_model_names = ", ".join(model["model_name"] for model in installed_models)
+    st.sidebar.caption(f"Loaded spaCy models: {installed_model_names}")
+else:
+    st.sidebar.caption("Loaded spaCy models: Presidio default configuration")
 selected_language = st.sidebar.selectbox(
     "Language",
     supported_languages,
